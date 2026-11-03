@@ -1,10 +1,13 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
+import { HttpException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TmdbService } from '../../tmdb/tmdb.service';
 
 @Processor('series-sync')
 export class SeriesSyncProcessor extends WorkerHost {
+  private readonly logger = new Logger(SeriesSyncProcessor.name);
+
   constructor(
     private prisma: PrismaService,
     private tmdb: TmdbService,
@@ -32,18 +35,62 @@ export class SeriesSyncProcessor extends WorkerHost {
         });
       }
     } catch (e) {
-      console.warn('TVmaze fetch failed:', e);
+      this.logger.warn('TVmaze fetch failed:', e);
     }
     return [];
   }
 
   async process(
     job: Job<{ tmdbId: number; requestUser?: string }>,
-  ): Promise<{ series: any; episodes: number }> {
+  ): Promise<any> {
     const { tmdbId, requestUser } = job.data;
     const isUpcomingSync = job.name === 'upcoming-sync';
 
-    const seriesData = await this.tmdb.getSeriesDetails(tmdbId);
+    let seriesData;
+    
+    try {
+      seriesData = await this.tmdb.getSeriesDetails(tmdbId);
+    } catch (error: any) {
+      const status = error instanceof HttpException ? error.getStatus() : error?.status;
+      
+      if (status === 404) {
+        this.logger.warn(`TMDB ID ${tmdbId} returned 404 Not Found. Purging orphaned series from local database.`);
+        
+        const localSeries = await this.prisma.series.findFirst({
+          where: { externalIds: { path: ['tmdb'], equals: tmdbId } },
+          select: { 
+            id: true,
+            title: true,
+            releaseDate: true,
+            status: true
+          }
+        });
+
+        if (localSeries) {
+          this.logger.warn(`TMDB ID ${tmdbId} ("${localSeries.title}") returned 404 Not Found. Purging orphaned series from local database.`);
+          
+          await this.prisma.series.delete({
+            where: { id: localSeries.id }
+          });
+
+          return { 
+            deleted: true, 
+            reason: 'Removed from TMDB', 
+            tmdbId,
+            seriesDetails: {
+              title: localSeries.title,
+              status: localSeries.status,
+              releaseDate: localSeries.releaseDate
+            }
+          };
+        } else {
+          this.logger.warn(`TMDB ID ${tmdbId} returned 404 Not Found, but was not found in the local database to purge.`);
+          return { deleted: false, reason: 'Removed from TMDB, not in local DB', tmdbId };
+        }
+      }
+
+      throw error; 
+    }
 
     let targetSeasons: number[] | undefined;
 
@@ -130,7 +177,12 @@ export class SeriesSyncProcessor extends WorkerHost {
 
     // Fetch from TVMaze the Airing UTC Timestamp (will fallback to TMDB date)
     // The match up is kinda fuzzy because TVMaze does not index TMDB IDs and has different season naming scheme
-    const episodeOperations = episodesData.map((ep) => {
+    const episodeOperations: any[] = [];
+    const incomingEpisodeKeys = new Set<string>();
+
+    const upserts = episodesData.map((ep) => {
+      incomingEpisodeKeys.add(`${ep.seasonNumber}-${ep.episodeNumber}`);
+
       let finalAirDate = ep.airDate ? new Date(ep.airDate) : null;
 
       if (tvmazeEpisodes.length > 0 && finalAirDate) {
@@ -201,6 +253,32 @@ export class SeriesSyncProcessor extends WorkerHost {
         },
       });
     });
+    
+    episodeOperations.push(...upserts);
+
+    if (!isUpcomingSync) {
+      const existingEpisodes = await this.prisma.episode.findMany({
+        where: { seriesId: series.id },
+        select: { seasonNumber: true, episodeNumber: true, id: true },
+      });
+
+      const orphanIds: string[] = [];
+
+      for (const localEp of existingEpisodes) {
+        const localKey = `${localEp.seasonNumber}-${localEp.episodeNumber}`;
+        if (!incomingEpisodeKeys.has(localKey)) {
+          orphanIds.push(localEp.id);
+        }
+      }
+
+      if (orphanIds.length > 0) {
+        episodeOperations.push(
+          this.prisma.episode.deleteMany({
+            where: { id: { in: orphanIds } },
+          })
+        );
+      }
+    }
 
     await this.prisma.$transaction(episodeOperations);
 

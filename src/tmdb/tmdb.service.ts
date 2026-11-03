@@ -98,8 +98,15 @@ export class TmdbService {
         }));
 
         allEpisodes = [...allEpisodes, ...formattedEpisodes];
-      } catch (error) {
-        this.logger.warn(`Failed to fetch season ${seasonNum} for TMDB ID ${tmdbId}:`, error);
+      } catch (error: any) {
+        const status = error instanceof HttpException ? error.getStatus() : error?.status;
+        
+        if (status === 404) {
+          this.logger.warn(`Season ${seasonNum} for TMDB ID ${tmdbId} returned 404. It may have been removed or merged.`);
+        } else {
+          this.logger.error(`Critical error fetching season ${seasonNum} for TMDB ID ${tmdbId}`);
+          throw error;
+        }
       }
     }
 
