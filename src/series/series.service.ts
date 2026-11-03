@@ -383,7 +383,7 @@ export class SeriesService {
         by: ['episodeId'],
         where: {
           userId,
-          episode: { seriesId },
+          episode: { seriesId: series.id },
         },
         _count: { _all: true },
       }),
