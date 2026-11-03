@@ -1,12 +1,10 @@
-import { Controller, Delete, Get, Param, Post, Patch, Body, Query, Req, UseGuards } from '@nestjs/common';
-import { AuthGuard } from '@nestjs/passport';
+import { Controller, Delete, Get, Param, Post, Patch, Body, Query, Req } from '@nestjs/common';
 import { SeriesService } from './series.service';
 import { SeriesPaginationQueryDto } from './dto/pagination-query.dto';
 import { UpdateSeriesStatusDto, SeriesStatusDto } from './dto/status.dto';
 import { MarkWatchedDto } from './dto/mark-watched.dto'
 
 @Controller('series')
-@UseGuards(AuthGuard('jwt'))
 export class SeriesController {
   constructor(private readonly seriesService: SeriesService) {}
 
@@ -57,7 +55,6 @@ export class SeriesController {
 }
 
 @Controller('episodes')
-@UseGuards(AuthGuard('jwt'))
 export class EpisodeController {
   constructor(private readonly seriesService: SeriesService) {}
 
