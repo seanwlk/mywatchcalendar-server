@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { TmdbService } from '../tmdb/tmdb.service';
 import { SeriesSyncProducer } from '../jobs/series-sync/series-sync.producer';
@@ -567,9 +567,12 @@ export class SeriesService {
 
   async unmarkWatched(userId: string, episodeId: string, progressId?: string) {
     if (progressId) {
-      await this.prisma.watchProgress.delete({ 
-        where: { id: progressId } 
+      const result = await this.prisma.watchProgress.deleteMany({
+        where: { id: progressId, userId, episodeId },
       });
+      if (result.count === 0) {
+        throw new NotFoundException('Watch history record not found');
+      }
     } else {
       // This is to allow the user to delete the most recent rewatch
       // instead of just blindly deleting all, possible rollback in the 
