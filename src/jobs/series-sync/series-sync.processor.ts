@@ -15,6 +15,38 @@ export class SeriesSyncProcessor extends WorkerHost {
     super();
   }
 
+  private getEpisodeKey(seriesId: string, episode: any): string {
+    const tmdbId = Number(episode.externalIds?.tmdb);
+    return Number.isSafeInteger(tmdbId) && tmdbId > 0
+      ? `tmdb:${tmdbId}`
+      : `series:${seriesId}:${episode.seasonNumber}:${episode.episodeNumber}`;
+  }
+
+  private getEpisodeTmdbId(episode: any): number | undefined {
+    const tmdbId = Number(episode.externalIds?.tmdb);
+    return Number.isSafeInteger(tmdbId) && tmdbId > 0 ? tmdbId : undefined;
+  }
+
+  private createArchivedProgressData(series: any, episodes: any[]) {
+    return episodes.flatMap((episode) =>
+      episode.watchProgress.map((progress: any) => ({
+        sourceProgressId: progress.id,
+        userId: progress.userId,
+        originalSeriesId: series.id,
+        episodeKey: this.getEpisodeKey(series.id, episode),
+        seriesExternalIds: series.externalIds,
+        seriesTitle: series.title,
+        episodeExternalIds: episode.externalIds,
+        seasonNumber: episode.seasonNumber,
+        episodeNumber: episode.episodeNumber,
+        episodeTitle: episode.title,
+        runtime: episode.runtime,
+        watchedAt: progress.watchedAt,
+        createdAt: progress.createdAt,
+      })),
+    );
+  }
+
   private async fetchTvmazeEpisodes(tvdbId?: number): Promise<any[]> {
     if (!tvdbId) return [];
     try {
@@ -56,22 +88,31 @@ export class SeriesSyncProcessor extends WorkerHost {
       if (status === 404) {
         this.logger.warn(`TMDB ID ${tmdbId} returned 404 Not Found. Purging orphaned series from local database.`);
         
-        const localSeries = await this.prisma.series.findFirst({
-          where: { externalIds: { path: ['tmdb'], equals: tmdbId } },
-          select: { 
-            id: true,
-            title: true,
-            releaseDate: true,
-            status: true
+        const localSeries = await this.prisma.$transaction(async (tx) => {
+          const seriesToDelete = await tx.series.findFirst({
+            where: { externalIds: { path: ['tmdb'], equals: tmdbId } },
+            include: { episodes: { include: { watchProgress: true } } },
+          });
+
+          if (!seriesToDelete) return null;
+
+          const archivedProgress = this.createArchivedProgressData(
+            seriesToDelete,
+            seriesToDelete.episodes,
+          );
+          if (archivedProgress.length > 0) {
+            await tx.archivedWatchProgress.createMany({
+              data: archivedProgress,
+              skipDuplicates: true,
+            });
           }
+
+          await tx.series.delete({ where: { id: seriesToDelete.id } });
+          return seriesToDelete;
         });
 
         if (localSeries) {
           this.logger.warn(`TMDB ID ${tmdbId} ("${localSeries.title}") returned 404 Not Found. Purging orphaned series from local database.`);
-          
-          await this.prisma.series.delete({
-            where: { id: localSeries.id }
-          });
 
           return { 
             deleted: true, 
@@ -177,12 +218,7 @@ export class SeriesSyncProcessor extends WorkerHost {
 
     // Fetch from TVMaze the Airing UTC Timestamp (will fallback to TMDB date)
     // The match up is kinda fuzzy because TVMaze does not index TMDB IDs and has different season naming scheme
-    const episodeOperations: any[] = [];
-    const incomingEpisodeKeys = new Set<string>();
-
-    const upserts = episodesData.map((ep) => {
-      incomingEpisodeKeys.add(`${ep.seasonNumber}-${ep.episodeNumber}`);
-
+    const preparedEpisodes = episodesData.map((ep) => {
       let finalAirDate = ep.airDate ? new Date(ep.airDate) : null;
 
       if (tvmazeEpisodes.length > 0 && finalAirDate) {
@@ -225,62 +261,164 @@ export class SeriesSyncProcessor extends WorkerHost {
         }
       }
 
-      return this.prisma.episode.upsert({
-        where: {
-          seriesId_seasonNumber_episodeNumber: {
-            seriesId: series.id,
-            seasonNumber: ep.seasonNumber,
-            episodeNumber: ep.episodeNumber,
-          },
-        },
-        update: {
-          title: ep.title,
-          airDate: finalAirDate,
-          overview: ep.overview,
-          posterUrl: ep.posterUrl,
-          runtime: ep.runtime,
-        },
-        create: {
-          seriesId: series.id,
-          externalIds: { tmdb: ep.id },
-          seasonNumber: ep.seasonNumber,
-          episodeNumber: ep.episodeNumber,
-          title: ep.title,
-          airDate: finalAirDate,
-          overview: ep.overview,
-          posterUrl: ep.posterUrl,
-          runtime: ep.runtime,
-        },
-      });
+      return { ...ep, airDate: finalAirDate, externalIds: { tmdb: ep.id } };
     });
-    
-    episodeOperations.push(...upserts);
+    const shouldPrune = !isUpcomingSync && preparedEpisodes.length > 0;
 
-    if (!isUpcomingSync) {
-      const existingEpisodes = await this.prisma.episode.findMany({
+    await this.prisma.$transaction(async (tx) => {
+      const existingEpisodes = await tx.episode.findMany({
         where: { seriesId: series.id },
-        select: { seasonNumber: true, episodeNumber: true, id: true },
+        include: { watchProgress: true },
+      });
+      const existingByTmdbId = new Map<number, (typeof existingEpisodes)[number]>();
+      const existingByCoordinates = new Map<string, (typeof existingEpisodes)[number]>();
+
+      for (const localEpisode of existingEpisodes) {
+        const localTmdbId = this.getEpisodeTmdbId(localEpisode);
+        if (localTmdbId !== undefined) existingByTmdbId.set(localTmdbId, localEpisode);
+        existingByCoordinates.set(
+          `${localEpisode.seasonNumber}:${localEpisode.episodeNumber}`,
+          localEpisode,
+        );
+      }
+
+      const matches = preparedEpisodes.map((episodeData) => {
+        const localEpisode =
+          existingByTmdbId.get(episodeData.id) ??
+          (() => {
+            const atCoordinates = existingByCoordinates.get(
+              `${episodeData.seasonNumber}:${episodeData.episodeNumber}`,
+            );
+            const localTmdbId = atCoordinates
+              ? this.getEpisodeTmdbId(atCoordinates)
+              : undefined;
+            return localTmdbId === undefined || localTmdbId === episodeData.id
+              ? atCoordinates
+              : undefined;
+          })();
+
+        return { episodeData, localEpisode };
       });
 
-      const orphanIds: string[] = [];
+      const matchedIds = new Set(
+        matches.flatMap(({ localEpisode }) => localEpisode ? [localEpisode.id] : []),
+      );
+      const orphanedEpisodes = existingEpisodes.filter(
+        (localEpisode) => !matchedIds.has(localEpisode.id),
+      );
 
-      for (const localEp of existingEpisodes) {
-        const localKey = `${localEp.seasonNumber}-${localEp.episodeNumber}`;
-        if (!incomingEpisodeKeys.has(localKey)) {
-          orphanIds.push(localEp.id);
+      if (shouldPrune && orphanedEpisodes.length > 0) {
+        const archivedProgress = this.createArchivedProgressData(series, orphanedEpisodes);
+        if (archivedProgress.length > 0) {
+          await tx.archivedWatchProgress.createMany({
+            data: archivedProgress,
+            skipDuplicates: true,
+          });
+        }
+        await tx.episode.deleteMany({
+          where: { id: { in: orphanedEpisodes.map((episode) => episode.id) } },
+        });
+      }
+
+      const movedMatches = matches.filter(
+        ({ episodeData, localEpisode }) =>
+          localEpisode &&
+          (localEpisode.seasonNumber !== episodeData.seasonNumber ||
+            localEpisode.episodeNumber !== episodeData.episodeNumber),
+      );
+      const skippedEpisodeIds = new Set<number>();
+
+      if (isUpcomingSync) {
+        for (const { episodeData } of movedMatches) {
+          skippedEpisodeIds.add(episodeData.id);
+        }
+
+        for (const { episodeData, localEpisode } of matches) {
+          if (localEpisode) continue;
+          const occupant = existingByCoordinates.get(
+            `${episodeData.seasonNumber}:${episodeData.episodeNumber}`,
+          );
+          if (occupant && this.getEpisodeTmdbId(occupant) !== episodeData.id) {
+            skippedEpisodeIds.add(episodeData.id);
+          }
         }
       }
 
-      if (orphanIds.length > 0) {
-        episodeOperations.push(
-          this.prisma.episode.deleteMany({
-            where: { id: { in: orphanIds } },
-          })
-        );
-      }
-    }
+      const movesToApply = movedMatches.filter(
+        ({ episodeData }) => !skippedEpisodeIds.has(episodeData.id),
+      );
+      let temporarySeason = existingEpisodes.reduce(
+        (minimum, episode) => Math.min(minimum, episode.seasonNumber),
+        0,
+      ) - 1;
 
-    await this.prisma.$transaction(episodeOperations);
+      for (const { localEpisode } of movesToApply) {
+        await tx.episode.update({
+          where: { id: localEpisode!.id },
+          data: { seasonNumber: temporarySeason-- },
+        });
+      }
+
+      for (const { episodeData, localEpisode } of movesToApply) {
+        await tx.episode.update({
+          where: { id: localEpisode!.id },
+          data: {
+            seasonNumber: episodeData.seasonNumber,
+            episodeNumber: episodeData.episodeNumber,
+          },
+        });
+      }
+
+      const episodeIdsByTmdbId = new Map<number, string>();
+      for (const { episodeData, localEpisode } of matches) {
+        if (skippedEpisodeIds.has(episodeData.id)) continue;
+
+        const data = {
+          externalIds: { tmdb: episodeData.id },
+          seasonNumber: episodeData.seasonNumber,
+          episodeNumber: episodeData.episodeNumber,
+          title: episodeData.title,
+          airDate: episodeData.airDate,
+          overview: episodeData.overview,
+          posterUrl: episodeData.posterUrl,
+          runtime: episodeData.runtime,
+        };
+        const savedEpisode = localEpisode
+          ? await tx.episode.update({ where: { id: localEpisode.id }, data })
+          : await tx.episode.create({ data: { ...data, seriesId: series.id } });
+        episodeIdsByTmdbId.set(episodeData.id, savedEpisode.id);
+      }
+
+      const archivedEpisodes = await tx.archivedWatchProgress.findMany({
+        where: {
+          episodeKey: { in: preparedEpisodes.map((episode) => `tmdb:${episode.id}`) },
+        },
+      });
+      if (archivedEpisodes.length > 0) {
+        const restoredProgress = archivedEpisodes.flatMap((archived) => {
+          const tmdbId = Number(archived.episodeKey.slice('tmdb:'.length));
+          const episodeId = episodeIdsByTmdbId.get(tmdbId);
+          return episodeId
+            ? [{
+                id: archived.sourceProgressId,
+                userId: archived.userId,
+                episodeId,
+                watchedAt: archived.watchedAt,
+                createdAt: archived.createdAt,
+              }]
+            : [];
+        });
+        if (restoredProgress.length > 0) {
+          await tx.watchProgress.createMany({
+            data: restoredProgress,
+            skipDuplicates: true,
+          });
+          await tx.archivedWatchProgress.deleteMany({
+            where: { sourceProgressId: { in: restoredProgress.map((progress) => progress.id!) } },
+          });
+        }
+      }
+    });
 
     if (requestUser) {
       // If a user followed a series that wasnt in the cache, it will add the follow at the end of the sync

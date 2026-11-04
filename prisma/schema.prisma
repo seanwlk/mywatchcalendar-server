@@ -17,6 +17,7 @@ model User {
 
   refreshSessions RefreshTokenSession[]
   watchProgress   WatchProgress[]
+  archivedWatchProgress ArchivedWatchProgress[]
   followedSeries  FollowedSeries[]
 }
 
@@ -101,4 +102,28 @@ model WatchProgress {
 
   @@index([userId, episodeId])
   @@index([userId, watchedAt])
+}
+
+model ArchivedWatchProgress {
+  id                 String   @id @default(cuid())
+  sourceProgressId   String   @unique
+  userId             String
+  originalSeriesId   String
+  episodeKey         String
+  seriesExternalIds  Json?
+  seriesTitle        String
+  episodeExternalIds Json?
+  seasonNumber       Int
+  episodeNumber      Int
+  episodeTitle       String?
+  runtime            Int?
+  watchedAt          DateTime
+  createdAt          DateTime
+  archivedAt         DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, watchedAt])
+  @@index([userId, episodeKey])
+  @@index([originalSeriesId])
 }
