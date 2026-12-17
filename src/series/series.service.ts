@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { TmdbService } from '../tmdb/tmdb.service';
 import { SeriesSyncProducer } from '../jobs/series-sync/series-sync.producer';
+import { CreditsService } from '../credits/credits.service';
 
 @Injectable()
 export class SeriesService {
@@ -9,6 +10,7 @@ export class SeriesService {
     private readonly prisma: PrismaService,
     private tmdbService: TmdbService,
     private seriesSyncProducer: SeriesSyncProducer,
+    private readonly creditsService: CreditsService,
   ) {}
 
   async getUnwatched(userId: string, page: number, pageSize: number) {
@@ -538,6 +540,59 @@ export class SeriesService {
       watched: false,
       rewatchCount: 0,
     };
+  }
+
+  async getSeriesCast(seriesId: string) {
+    let tmdbId: number | null = null;
+
+    if (seriesId.startsWith('tmdb_')) {
+      tmdbId = parseInt(seriesId.replace('tmdb_', ''), 10);
+    } else {
+      const series = await this.prisma.series.findUnique({
+        where: { id: seriesId },
+        select: { externalIds: true },
+      });
+      tmdbId = Number((series?.externalIds as any)?.tmdb);
+    }
+
+    if (!tmdbId || Number.isNaN(tmdbId)) {
+      return { items: [] };
+    }
+
+    const items = await this.creditsService.getSeriesCast(tmdbId);
+    return { items };
+  }
+
+  async getEpisodeCast(episodeId: string) {
+    const isTmdb = episodeId.startsWith('tmdb_');
+
+    const episode = await this.prisma.episode.findFirst({
+      where: isTmdb
+        ? {
+            externalIds: {
+              path: ['tmdb'],
+              equals: parseInt(episodeId.replace('tmdb_', ''), 10),
+            },
+          }
+        : { id: episodeId },
+      select: {
+        seasonNumber: true,
+        episodeNumber: true,
+        series: { select: { externalIds: true } },
+      },
+    });
+
+    const tmdbSeriesId = Number((episode?.series?.externalIds as any)?.tmdb);
+    if (!episode || !tmdbSeriesId || Number.isNaN(tmdbSeriesId)) {
+      return { items: [] };
+    }
+
+    const items = await this.creditsService.getEpisodeCast(
+      tmdbSeriesId,
+      episode.seasonNumber,
+      episode.episodeNumber,
+    );
+    return { items };
   }
 
   async markWatched(userId: string, episodeId: string, watchedAt?: string) {

@@ -14,6 +14,8 @@ import { TokenCleanupProducer } from './cleanup/token-cleanup.producer';
 import { TokenCleanupProcessor } from './cleanup/token-cleanup.processor';
 import { MediaCleanupProducer } from './cleanup/media-cleanup.producer';
 import { MediaCleanupProcessor } from './cleanup/media-cleanup.processor';
+import { CreditsCacheCleanupProducer } from './cleanup/credits-cache-cleanup.producer';
+import { CreditsCacheCleanupProcessor } from './cleanup/credits-cache-cleanup.processor';
 try {
   require('dotenv').config();
 } catch {}
@@ -24,6 +26,7 @@ const REGISTERED_QUEUES = [
   'series-sync',
   'cleanup-sessions',
   'cleanup-media',
+  'cleanup-credits-cache',
 ];
 
 @Module({
@@ -90,6 +93,8 @@ const REGISTERED_QUEUES = [
     TokenCleanupProcessor,
     MediaCleanupProducer,
     MediaCleanupProcessor,
+    CreditsCacheCleanupProducer,
+    CreditsCacheCleanupProcessor,
   ],
   exports: [SeriesSyncProducer],
 })

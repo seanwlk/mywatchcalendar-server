@@ -1,5 +1,6 @@
-import { Controller, Delete, Get, Param, Post, Patch, Body, Query, Req } from '@nestjs/common';
+import { Controller, Delete, Get, Param, ParseIntPipe, Post, Patch, Body, Query, Req } from '@nestjs/common';
 import { SeriesService } from './series.service';
+import { CreditsService } from '../credits/credits.service';
 import { SeriesPaginationQueryDto } from './dto/pagination-query.dto';
 import { UpdateSeriesStatusDto, SeriesStatusDto } from './dto/status.dto';
 import { MarkWatchedDto } from './dto/mark-watched.dto'
@@ -52,6 +53,11 @@ export class SeriesController {
   async getNextUnwatchedEpisode(@Req() req: any, @Param('id') id: string) {
     return this.seriesService.getNextUnwatchedEpisode(req.user.id, id);
   }
+
+  @Get(':id/cast')
+  async getSeriesCast(@Param('id') id: string) {
+    return this.seriesService.getSeriesCast(id);
+  }
 }
 
 @Controller('episodes')
@@ -63,6 +69,11 @@ export class EpisodeController {
     return this.seriesService.getEpisodeDetails(req.user.id, id);
   }
 
+  @Get(':id/cast')
+  async getEpisodeCast(@Param('id') id: string) {
+    return this.seriesService.getEpisodeCast(id);
+  }
+
   @Post(':id/mark-watched')
   async markWatched(@Req() req: any, @Param('id') id: string, @Body() body: MarkWatchedDto) {
     return this.seriesService.markWatched(req.user.id, id, body?.watchedAt);
@@ -71,5 +82,17 @@ export class EpisodeController {
   @Delete(':id/mark-watched')
   async unmarkWatched(@Req() req: any, @Param('id') id: string, @Query('progressId') progressId?: string) {
     return this.seriesService.unmarkWatched(req.user.id, id, progressId);
+  }
+}
+
+@Controller('people')
+export class PeopleController {
+  constructor(private readonly creditsService: CreditsService) {}
+
+  @Get(':personId/external-ids')
+  async getPersonExternalIds(
+    @Param('personId', ParseIntPipe) personId: number,
+  ) {
+    return this.creditsService.getPersonExternalIds(personId);
   }
 }

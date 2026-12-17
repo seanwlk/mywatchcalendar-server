@@ -127,3 +127,13 @@ model ArchivedWatchProgress {
   @@index([userId, episodeKey])
   @@index([originalSeriesId])
 }
+
+model CreditsCache {
+  key       String   @id
+  payload   Json
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([expiresAt])
+}
