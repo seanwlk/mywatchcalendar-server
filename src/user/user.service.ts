@@ -1,9 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { MoviesService } from '../movies/movies.service';
 
 @Injectable()
 export class UserService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly moviesService: MoviesService,
+  ) {}
 
   async getUserStats(userId: string) {
     const totalSeries = await this.prisma.followedSeries.count({
@@ -12,7 +16,7 @@ export class UserService {
       },
     });
 
-    const [uniqueWatched, archivedUniqueWatched, progressRecords, archivedProgressRecords] =
+    const [uniqueWatched, archivedUniqueWatched, progressRecords, archivedProgressRecords, movieStats] =
       await Promise.all([
         this.prisma.watchProgress.groupBy({
           by: ['episodeId'],
@@ -30,6 +34,7 @@ export class UserService {
           where: { userId },
           select: { runtime: true },
         }),
+        this.moviesService.getUserMovieStats(userId),
       ]);
 
     const totalEpisodesWatched = uniqueWatched.length + archivedUniqueWatched.length;
@@ -41,10 +46,51 @@ export class UserService {
       totalSeries,
       totalEpisodesWatched,
       totalTimeMinutes,
+      series: {
+        totalSeries,
+        totalEpisodesWatched,
+        totalTimeMinutes,
+      },
+      movies: {
+        ...movieStats,
+        totalTimeMinutes: movieStats.totalMinutes,
+      },
     };
   }
 
-  async getUserHistory(userId: string, start: Date, end: Date) {
+  async getUserHistory(
+    userId: string,
+    start: Date,
+    end: Date,
+    type: 'series' | 'movies' = 'series',
+  ) {
+    if (type === 'movies') {
+      const [movieRecords, olderMovieRecordsCount] = await Promise.all([
+        this.prisma.movieWatchProgress.findMany({
+          where: {
+            userId,
+            watchedAt: { gte: start, lte: end },
+          },
+          select: {
+            watchedAt: true,
+            movie: { select: { runtime: true } },
+          },
+          orderBy: { watchedAt: 'desc' },
+        }),
+        this.prisma.movieWatchProgress.count({
+          where: { userId, watchedAt: { lt: start } },
+        }),
+      ]);
+
+      return {
+        hasMore: olderMovieRecordsCount > 0,
+        records: movieRecords.map((record) => ({
+          date: record.watchedAt.toISOString(),
+          runtime: record.movie?.runtime || 0,
+        })),
+      };
+    }
+
     const [records, archivedRecords, olderRecordsCount, archivedOlderRecordsCount] =
       await Promise.all([
         this.prisma.watchProgress.findMany({

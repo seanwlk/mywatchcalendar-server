@@ -15,7 +15,13 @@ export class UserController {
     @Req() req: any,
     @Query('start') start: string,
     @Query('end') end: string,
+    @Query('type') type?: string,
   ) {
-    return this.userService.getUserHistory(req.user.id, new Date(start), new Date(end));
+    return this.userService.getUserHistory(
+      req.user.id,
+      new Date(start),
+      new Date(end),
+      type === 'movies' ? 'movies' : 'series',
+    );
   }
 }

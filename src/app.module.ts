@@ -9,6 +9,7 @@ import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { PrismaModule } from './prisma/prisma.module';
 import { SeriesModule } from './series/series.module';
+import { MoviesModule } from './movies/movies.module';
 import { UserModule } from './user/user.module';
 import { JobsModule } from './jobs/jobs.module';
 import { AdminModule } from "./admin/admin.module";
@@ -23,6 +24,7 @@ import { AdminModule } from "./admin/admin.module";
     PrismaModule,
     AuthModule,
     SeriesModule,
+    MoviesModule,
     UserModule,
     JobsModule,
     AdminModule,

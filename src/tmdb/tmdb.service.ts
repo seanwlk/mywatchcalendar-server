@@ -21,6 +21,29 @@ export class TmdbService {
   private readonly logger = new Logger(TmdbService.name);
   private readonly baseUrl = 'https://api.themoviedb.org/3';
   private readonly apiKey: string;
+  private movieGenreCache: Map<number, string> | null = null;
+
+  private static readonly FALLBACK_MOVIE_GENRES: Record<number, string> = {
+    28: 'Action',
+    12: 'Adventure',
+    16: 'Animation',
+    35: 'Comedy',
+    80: 'Crime',
+    99: 'Documentary',
+    18: 'Drama',
+    10751: 'Family',
+    14: 'Fantasy',
+    36: 'History',
+    27: 'Horror',
+    10402: 'Music',
+    9648: 'Mystery',
+    10749: 'Romance',
+    878: 'Science Fiction',
+    10770: 'TV Movie',
+    53: 'Thriller',
+    10752: 'War',
+    37: 'Western',
+  };
 
   constructor(private configService: ConfigService) {
     const key = this.configService.get<string>('TMDB_API_KEY');
@@ -324,5 +347,120 @@ export class TmdbService {
       }
       throw error;
     }
+  }
+
+  private parseValidDate(value?: string | null): Date | null {
+    if (!value) return null;
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  private async getMovieGenreMap() {
+    if (this.movieGenreCache) {
+      return this.movieGenreCache;
+    }
+    try {
+      const data = await this.fetchFromTmdb('/genre/movie/list?language=en-US');
+      if (Array.isArray(data?.genres) && data.genres.length > 0) {
+        const map = new Map<number, string>();
+        for (const g of data.genres) {
+          if (typeof g?.id === 'number' && typeof g?.name === 'string') {
+            map.set(g.id, g.name.trim());
+          }
+        }
+        this.movieGenreCache = map;
+        return map;
+      }
+    } catch {
+      this.logger.warn(
+        'Failed to fetch TMDB movie genre list, falling back to static map.',
+      );
+    }
+    const fallback = new Map<number, string>();
+    for (const [id, name] of Object.entries(TmdbService.FALLBACK_MOVIE_GENRES)) {
+      fallback.set(Number(id), name);
+    }
+    return fallback;
+  }
+
+  async getMovieDetails(tmdbId: number) {
+    try {
+      const data = await this.fetchFromTmdb(
+        `/movie/${tmdbId}?append_to_response=external_ids&language=en-US`,
+      );
+      return {
+        tmdbId,
+        title: data.title ?? 'Untitled',
+        externalIds: {
+          imdb: data.external_ids?.imdb_id ?? data.imdb_id ?? null,
+          tmdb: tmdbId,
+        },
+        overview: data.overview ?? '',
+        posterUrl: data.poster_path
+          ? `https://image.tmdb.org/t/p/w500${data.poster_path}`
+          : null,
+        backdropUrl: data.backdrop_path
+          ? `https://image.tmdb.org/t/p/w780${data.backdrop_path}`
+          : null,
+        releaseDate: this.parseValidDate(data.release_date),
+        runtime:
+          typeof data.runtime === 'number' && data.runtime > 0
+            ? data.runtime
+            : null,
+        status: data.status ?? null,
+        genres: Array.isArray(data.genres)
+          ? data.genres
+              .map((g: any) =>
+                typeof g?.name === 'string' ? g.name.trim() : '',
+              )
+              .filter(Boolean)
+          : [],
+      };
+    } catch (error: any) {
+      const status =
+        error instanceof HttpException ? error.getStatus() : error?.status;
+      if (status === 404) {
+        this.logger.warn(`Movie details for TMDB ID ${tmdbId} returned 404.`);
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async searchMovies(query: string, page: number = 1) {
+    if (!query.trim()) {
+      return { results: [], total: 0 };
+    }
+
+    const [data, genreMap] = await Promise.all([
+      this.fetchFromTmdb(
+        `/search/movie?query=${encodeURIComponent(query)}&page=${page}&include_adult=false&language=en-US`,
+      ),
+      this.getMovieGenreMap(),
+    ]);
+
+    const results = (data.results ?? []).map((item: any) => ({
+      tmdbId: item.id,
+      title: item.title ?? 'Untitled',
+      overview: item.overview ?? '',
+      posterUrl: item.poster_path
+        ? `https://image.tmdb.org/t/p/w500${item.poster_path}`
+        : null,
+      backdropUrl: item.backdrop_path
+        ? `https://image.tmdb.org/t/p/w780${item.backdrop_path}`
+        : null,
+      releaseDate: this.parseValidDate(item.release_date),
+      genres: Array.isArray(item.genre_ids)
+        ? item.genre_ids
+            .map((id: number) => genreMap.get(id))
+            .filter((name: string | undefined): name is string => Boolean(name))
+        : [],
+      status: 'Unknown',
+    }));
+
+    return {
+      results,
+      total: data.total_results ?? 0,
+    };
   }
 }
